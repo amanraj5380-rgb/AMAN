@@ -1,0 +1,121 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Horticulture Plot Status Map</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <style> 
+    #map { height: 100vh; margin:0; } 
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script>
+    // ----- CONFIG -----
+    const GEOJSON_FILE = 'plots.geojson'; // your polygons exported from QGIS
+    const SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRPgKXHQwK-VhSQiJZvProLm5aj6zU4_He-nki0vD8tmuuNABUgP010KpdWlXQBzwjpxotCQLaGuaj4/pub?gid=0&single=true&output=csv';
+    const REFRESH_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes auto-refresh
+
+    const map = L.map('map').setView([0,0], 18);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 20,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let geoLayer;   // Leaflet GeoJSON layer
+    let sheetData = {}; // mapping plot_id -> {status, last_cut}
+
+    // simple CSV parser
+    function parseCSV(text) {
+      const lines = text.trim().split(/\r?\n/);
+      const headers = lines.shift().split(',').map(h=>h.trim());
+      return lines.map(line => {
+        const values = line.split(',').map(v => v.trim());
+        const obj = {};
+        headers.forEach((h,i)=> obj[h] = values[i] || '');
+        return obj;
+      });
+    }
+
+    async function loadSheet() {
+      const resp = await fetch(SHEET_CSV_URL);
+      if (!resp.ok) throw new Error('Could not fetch sheet');
+      const text = await resp.text();
+      const rows = parseCSV(text);
+      sheetData = {};
+      rows.forEach(r => {
+        const id = r['plot_id'];
+        if (id) {
+          sheetData[id] = {
+            status: (r['status'] || '').trim(),
+            last_cut: (r['last_cut'] || '').trim()
+          };
+        }
+      });
+    }
+
+    function getColorForStatus(status) {
+      if (!status) return '#ff0000'; // unknown -> red
+      return status.toLowerCase() === 'cut' ? '#2ecc71' : '#e74c3c'; // green/red
+    }
+
+    function styleFeature(feature) {
+      const pid = feature.properties.plot_id ?? feature.properties.PlotID ?? feature.properties.id;
+      const rec = pid ? sheetData[pid] : null;
+      const color = getColorForStatus(rec?.status);
+      return {
+        color: "#222",
+        weight: 1,
+        fillOpacity: 0.7,
+        fillColor: color
+      };
+    }
+
+    function onEachFeature(feature, layer) {
+      const pid = feature.properties.plot_id ?? feature.properties.PlotID ?? feature.properties.id;
+      const rec = pid ? sheetData[pid] : null;
+      const status = rec?.status || 'Pending';
+      const lastcut = rec?.last_cut || '—';
+      layer.bindPopup(`<b>Plot</b>: ${pid}<br><b>Status</b>: ${status}<br><b>Last cut</b>: ${lastcut}`);
+    }
+
+    async function loadAll() {
+      try {
+        await loadSheet();
+        const resp = await fetch(GEOJSON_FILE);
+        const gj = await resp.json();
+        if (geoLayer) map.removeLayer(geoLayer);
+        geoLayer = L.geoJSON(gj, { style: styleFeature, onEachFeature: onEachFeature }).addTo(map);
+        map.fitBounds(geoLayer.getBounds());
+      } catch (err) {
+        console.error('Error loading data', err);
+      }
+    }
+
+    function refreshStyles() {
+      if (!geoLayer) return;
+      geoLayer.eachLayer(layer => {
+        if (layer.feature) {
+          layer.setStyle(styleFeature(layer.feature));
+          const pid = layer.feature.properties.plot_id ?? layer.feature.properties.PlotID ?? layer.feature.properties.id;
+          const rec = pid ? sheetData[pid] : null;
+          const status = rec?.status || 'Pending';
+          const lastcut = rec?.last_cut || '—';
+          layer.bindPopup(`<b>Plot</b>: ${pid}<br><b>Status</b>: ${status}<br><b>Last cut</b>: ${lastcut}`);
+        }
+      });
+    }
+
+    loadAll();
+
+    setInterval(async () => {
+      await loadSheet();
+      refreshStyles();
+    }, REFRESH_INTERVAL_MS);
+
+  </script>
+</body>
+</html>
